@@ -48,7 +48,7 @@ go build -o monzo-pot-splitter ./cmd/monzo-pot-splitter
 ./monzo-pot-splitter balance
 ./monzo-pot-splitter pots
 ./monzo-pot-splitter transactions --since 3d
-./monzo-pot-splitter transactions --json
+./monzo-pot-splitter --json transactions
 ./monzo-pot-splitter logout
 ```
 
@@ -75,7 +75,7 @@ go test ./...
 CGO_ENABLED=0 go build -o monzo-pot-splitter ./cmd/monzo-pot-splitter
 ```
 
-The SQLite driver is pure Go (`modernc.org/sqlite`), so the binary does not need cgo.
+The SQLite driver is pure Go (`modernc.org/sqlite`), so the binary does not need cgo. The CLI uses [Cobra](https://github.com/spf13/cobra) for commands, flags and help.
 
 Code is split into three layers ([ADR 0007](docs/adr/0007-program-interpreter-service.md)):
 

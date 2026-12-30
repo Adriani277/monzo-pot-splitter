@@ -36,18 +36,13 @@ func (p Accounts) Run(ctx context.Context) error {
 
 // Balance chains Main Account selection, balance read and print.
 type Balance struct {
-	Flags   interpreter.ParseCommandFlags
 	Account interpreter.SelectMainAccount
 	Read    interpreter.ReadBalance
 	Print   interpreter.PrintBalance
 }
 
-func (p Balance) Run(ctx context.Context, args []string) error {
-	flags, err := p.Flags.Parse(args)
-	if err != nil {
-		return err
-	}
-	account, err := p.Account.Select(ctx, flags.AccountID)
+func (p Balance) Run(ctx context.Context, accountID string) error {
+	account, err := p.Account.Select(ctx, accountID)
 	if err != nil {
 		return err
 	}
@@ -60,18 +55,13 @@ func (p Balance) Run(ctx context.Context, args []string) error {
 
 // Pots chains Main Account selection, pot read and print.
 type Pots struct {
-	Flags   interpreter.ParseCommandFlags
 	Account interpreter.SelectMainAccount
 	Read    interpreter.ReadPots
 	Print   interpreter.PrintPots
 }
 
-func (p Pots) Run(ctx context.Context, args []string) error {
-	flags, err := p.Flags.Parse(args)
-	if err != nil {
-		return err
-	}
-	account, err := p.Account.Select(ctx, flags.AccountID)
+func (p Pots) Run(ctx context.Context, accountID string) error {
+	account, err := p.Account.Select(ctx, accountID)
 	if err != nil {
 		return err
 	}
@@ -82,29 +72,24 @@ func (p Pots) Run(ctx context.Context, args []string) error {
 	return p.Print.Print(pots)
 }
 
-// Transactions chains flag parsing, Main Account selection, listing and print.
+// Transactions chains since parsing, Main Account selection, listing and print.
 type Transactions struct {
-	Flags   interpreter.ParseCommandFlags
 	Since   interpreter.ParseSince
 	Account interpreter.SelectMainAccount
 	Read    interpreter.ReadTransactions
 	Print   interpreter.PrintTransactions
 }
 
-func (p Transactions) Run(ctx context.Context, args []string) error {
-	flags, err := p.Flags.Parse(args)
+func (p Transactions) Run(ctx context.Context, accountID, sinceFlag string, limit int) error {
+	since, err := p.Since.Parse(sinceFlag)
 	if err != nil {
 		return err
 	}
-	since, err := p.Since.Parse(flags.Since)
+	account, err := p.Account.Select(ctx, accountID)
 	if err != nil {
 		return err
 	}
-	account, err := p.Account.Select(ctx, flags.AccountID)
-	if err != nil {
-		return err
-	}
-	txs, err := p.Read.Read(ctx, account.ID, since, flags.Limit)
+	txs, err := p.Read.Read(ctx, account.ID, since, limit)
 	if err != nil {
 		return err
 	}
