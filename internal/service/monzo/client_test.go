@@ -3,6 +3,7 @@ package monzo
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,8 +13,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/Adriani277/monzo-pot-splitter/internal/store"
 )
 
 func TestListTransactionsPaginatesWithLastID(t *testing.T) {
@@ -512,7 +511,7 @@ func (m *memoryTokens) LoadTokens() (Tokens, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.empty {
-		return Tokens{}, store.ErrNoTokens
+		return Tokens{}, errors.New("no stored tokens")
 	}
 	return m.tokens, nil
 }
