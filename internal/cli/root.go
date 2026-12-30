@@ -11,7 +11,6 @@ import (
 
 	"github.com/Adriani277/monzo-pot-splitter/internal/interpreter"
 	"github.com/Adriani277/monzo-pot-splitter/internal/program"
-	"github.com/Adriani277/monzo-pot-splitter/internal/service/clock"
 	"github.com/Adriani277/monzo-pot-splitter/internal/service/config"
 	"github.com/Adriani277/monzo-pot-splitter/internal/service/login"
 	"github.com/Adriani277/monzo-pot-splitter/internal/service/monzo"
@@ -40,7 +39,7 @@ func NewRoot() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-			if cmd.Name() == "help" || cmd.Name() == "completion" {
+			if cmd.Name() == "help" {
 				return nil
 			}
 			return rt.init()
@@ -49,18 +48,84 @@ func NewRoot() *cobra.Command {
 			rt.close()
 		},
 	}
+	root.CompletionOptions.DisableDefaultCmd = true
 	root.PersistentFlags().BoolVar(&rt.jsonOut, "json", false, "print raw JSON instead of tables")
 
-	root.AddCommand(
-		rt.loginCmd(),
-		rt.logoutCmd(),
-		rt.whoamiCmd(),
-		rt.accountsCmd(),
-		rt.balanceCmd(),
-		rt.potsCmd(),
-		rt.transactionsCmd(),
-	)
+	root.AddCommand(loginCmd(rt), logoutCmd(rt), whoamiCmd(rt), accountsCmd(rt), balanceCmd(rt), potsCmd(rt), transactionsCmd(rt))
 	return root
+}
+
+func loginCmd(rt *runtime) *cobra.Command {
+	return &cobra.Command{
+		Use:   "login",
+		Short: "Authenticate with Monzo and wait for in-app approval",
+		RunE:  func(cmd *cobra.Command, args []string) error { return rt.login.Run(cmd.Context()) },
+	}
+}
+
+func logoutCmd(rt *runtime) *cobra.Command {
+	return &cobra.Command{
+		Use:   "logout",
+		Short: "Invalidate the access token and delete stored tokens",
+		RunE:  func(cmd *cobra.Command, args []string) error { return rt.logout.Run(cmd.Context()) },
+	}
+}
+
+func whoamiCmd(rt *runtime) *cobra.Command {
+	return &cobra.Command{
+		Use:   "whoami",
+		Short: "Show the authenticated user",
+		RunE:  func(cmd *cobra.Command, args []string) error { return rt.whoami.Run(cmd.Context()) },
+	}
+}
+
+func accountsCmd(rt *runtime) *cobra.Command {
+	return &cobra.Command{
+		Use:   "accounts",
+		Short: "List accounts",
+		RunE:  func(cmd *cobra.Command, args []string) error { return rt.accounts.Run(cmd.Context()) },
+	}
+}
+
+func balanceCmd(rt *runtime) *cobra.Command {
+	var accountID string
+	cmd := &cobra.Command{
+		Use:   "balance",
+		Short: "Show Main Account balance",
+		RunE:  func(cmd *cobra.Command, args []string) error { return rt.balance.Run(cmd.Context(), accountID) },
+	}
+	cmd.Flags().StringVar(&accountID, "account", "", "Main Account id")
+	return cmd
+}
+
+func potsCmd(rt *runtime) *cobra.Command {
+	var accountID string
+	cmd := &cobra.Command{
+		Use:   "pots",
+		Short: "List pots on the Main Account",
+		RunE:  func(cmd *cobra.Command, args []string) error { return rt.pots.Run(cmd.Context(), accountID) },
+	}
+	cmd.Flags().StringVar(&accountID, "account", "", "Main Account id")
+	return cmd
+}
+
+func transactionsCmd(rt *runtime) *cobra.Command {
+	var accountID, since string
+	var limit int
+	cmd := &cobra.Command{
+		Use:   "transactions",
+		Short: "List transactions, marking incoming payments",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if limit < 0 {
+				return fmt.Errorf("--limit must be >= 0")
+			}
+			return rt.txs.Run(cmd.Context(), accountID, since, limit)
+		},
+	}
+	cmd.Flags().StringVar(&accountID, "account", "", "Main Account id")
+	cmd.Flags().StringVar(&since, "since", "", "3d, 24h or RFC3339")
+	cmd.Flags().IntVar(&limit, "limit", 0, "maximum transactions to return")
+	return cmd
 }
 
 func (rt *runtime) init() error {
@@ -85,48 +150,23 @@ func (rt *runtime) init() error {
 	monzoAPI.ClientSecret = cfg.ClientSecret
 	monzoAPI.RedirectURI = cfg.RedirectURI
 
-	out := &output.CLI{Out: os.Stdout, AsJSON: rt.jsonOut}
-	loginIO := &login.Service{}
-	clk := clock.SystemClock{}
+	reader := interpreter.Reader{Monzo: monzoAPI}
+	printer := interpreter.Printer{Out: &output.CLI{Out: os.Stdout, AsJSON: rt.jsonOut}}
 
 	rt.login = program.Login{
 		RedirectURI: cfg.RedirectURI,
-		Start:       interpreter.StartLogin{Login: loginIO},
-		ShowURL:     interpreter.ShowLoginURL{Monzo: monzoAPI, Login: loginIO, Output: out},
-		Await:       interpreter.AwaitLoginCallback{Login: loginIO},
-		Close:       interpreter.CloseLogin{Login: loginIO},
-		Exchange:    interpreter.ExchangeLoginCode{Monzo: monzoAPI},
-		Approval:    interpreter.WaitForAppApproval{Monzo: monzoAPI, Output: out},
-		Finish:      interpreter.FinishLogin{Output: out},
+		Flow:        interpreter.Login{Monzo: monzoAPI, IO: &login.Service{}},
+		Print:       printer,
 	}
 	rt.logout = program.Logout{
-		Remote: interpreter.LogoutSession{Monzo: monzoAPI, Output: out},
-		Local:  interpreter.DeleteStoredTokens{Tokens: st, Output: out},
+		Flow:  interpreter.Logout{Monzo: monzoAPI, Tokens: st},
+		Print: printer,
 	}
-	rt.whoami = program.WhoAmI{
-		Read:  interpreter.ReadWhoAmI{Monzo: monzoAPI},
-		Print: interpreter.PrintWhoAmI{Output: out},
-	}
-	rt.accounts = program.Accounts{
-		Read:  interpreter.ReadAccounts{Monzo: monzoAPI},
-		Print: interpreter.PrintAccounts{Output: out},
-	}
-	rt.balance = program.Balance{
-		Account: interpreter.SelectMainAccount{Monzo: monzoAPI},
-		Read:    interpreter.ReadBalance{Monzo: monzoAPI},
-		Print:   interpreter.PrintBalance{Output: out},
-	}
-	rt.pots = program.Pots{
-		Account: interpreter.SelectMainAccount{Monzo: monzoAPI},
-		Read:    interpreter.ReadPots{Monzo: monzoAPI},
-		Print:   interpreter.PrintPots{Output: out},
-	}
-	rt.txs = program.Transactions{
-		Since:   interpreter.ParseSince{Clock: clk},
-		Account: interpreter.SelectMainAccount{Monzo: monzoAPI},
-		Read:    interpreter.ReadTransactions{Monzo: monzoAPI},
-		Print:   interpreter.PrintTransactions{Output: out},
-	}
+	rt.whoami = program.WhoAmI{Read: reader, Print: printer}
+	rt.accounts = program.Accounts{Read: reader, Print: printer}
+	rt.balance = program.Balance{Read: reader, Print: printer}
+	rt.pots = program.Pots{Read: reader, Print: printer}
+	rt.txs = program.Transactions{Read: reader, Print: printer}
 	return nil
 }
 
@@ -135,89 +175,4 @@ func (rt *runtime) close() {
 		_ = rt.store.Close()
 		rt.store = nil
 	}
-}
-
-func (rt *runtime) loginCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "login",
-		Short: "Authenticate with Monzo and wait for in-app approval",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return rt.login.Run(cmd.Context())
-		},
-	}
-}
-
-func (rt *runtime) logoutCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "logout",
-		Short: "Invalidate the access token and delete stored tokens",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return rt.logout.Run(cmd.Context())
-		},
-	}
-}
-
-func (rt *runtime) whoamiCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "whoami",
-		Short: "Show the authenticated user",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return rt.whoami.Run(cmd.Context())
-		},
-	}
-}
-
-func (rt *runtime) accountsCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "accounts",
-		Short: "List accounts",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return rt.accounts.Run(cmd.Context())
-		},
-	}
-}
-
-func (rt *runtime) balanceCmd() *cobra.Command {
-	var accountID string
-	cmd := &cobra.Command{
-		Use:   "balance",
-		Short: "Show Main Account balance",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return rt.balance.Run(cmd.Context(), accountID)
-		},
-	}
-	cmd.Flags().StringVar(&accountID, "account", "", "Main Account id; required when several uk_retail accounts are open")
-	return cmd
-}
-
-func (rt *runtime) potsCmd() *cobra.Command {
-	var accountID string
-	cmd := &cobra.Command{
-		Use:   "pots",
-		Short: "List pots on the Main Account",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return rt.pots.Run(cmd.Context(), accountID)
-		},
-	}
-	cmd.Flags().StringVar(&accountID, "account", "", "Main Account id; required when several uk_retail accounts are open")
-	return cmd
-}
-
-func (rt *runtime) transactionsCmd() *cobra.Command {
-	var accountID, since string
-	var limit int
-	cmd := &cobra.Command{
-		Use:   "transactions",
-		Short: "List transactions, marking incoming payments",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if limit < 0 {
-				return fmt.Errorf("--limit must be a positive integer")
-			}
-			return rt.txs.Run(cmd.Context(), accountID, since, limit)
-		},
-	}
-	cmd.Flags().StringVar(&accountID, "account", "", "Main Account id; required when several uk_retail accounts are open")
-	cmd.Flags().StringVar(&since, "since", "", "start of the window as 3d, 24h or RFC3339")
-	cmd.Flags().IntVar(&limit, "limit", 0, "maximum number of transactions to return")
-	return cmd
 }

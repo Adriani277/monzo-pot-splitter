@@ -1,4 +1,4 @@
-// Package interpreter holds single-job business logic units.
+// Package interpreter holds business logic units.
 // Interpreters may depend on services only.
 package interpreter
 
@@ -34,11 +34,6 @@ type LoginIO interface {
 	Wait(ctx context.Context, timeout time.Duration) (login.Callback, error)
 	Close() error
 	OpenBrowser(authURL string)
-}
-
-// Clock is the time trait.
-type Clock interface {
-	Now() time.Time
 }
 
 // Output is the CLI printing trait.

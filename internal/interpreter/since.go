@@ -6,13 +6,10 @@ import (
 )
 
 // ParseSince turns --since into an RFC3339 timestamp.
-type ParseSince struct {
-	Clock Clock
-}
+type ParseSince struct{}
 
-// Parse accepts a relative duration such as 3d or an RFC3339 timestamp.
-func (p ParseSince) Parse(value string) (string, error) {
-	return parseSince(value, p.Clock.Now())
+func (ParseSince) Parse(value string) (string, error) {
+	return parseSince(value, time.Now())
 }
 
 func parseSince(value string, now time.Time) (string, error) {
@@ -23,12 +20,12 @@ func parseSince(value string, now time.Time) (string, error) {
 		return t.UTC().Format(time.RFC3339), nil
 	}
 	if len(value) < 2 {
-		return "", fmt.Errorf("invalid --since %q: use 3d, 24h or an RFC3339 timestamp", value)
+		return "", fmt.Errorf("invalid --since %q: use 3d, 24h or RFC3339", value)
 	}
 	unit := value[len(value)-1]
 	n := 0
 	if _, err := fmt.Sscanf(value[:len(value)-1], "%d", &n); err != nil || n < 0 {
-		return "", fmt.Errorf("invalid --since %q: use 3d, 24h or an RFC3339 timestamp", value)
+		return "", fmt.Errorf("invalid --since %q: use 3d, 24h or RFC3339", value)
 	}
 	var d time.Duration
 	switch unit {
@@ -39,7 +36,7 @@ func parseSince(value string, now time.Time) (string, error) {
 	case 'm':
 		d = time.Duration(n) * time.Minute
 	default:
-		return "", fmt.Errorf("invalid --since %q: use 3d, 24h or an RFC3339 timestamp", value)
+		return "", fmt.Errorf("invalid --since %q: use 3d, 24h or RFC3339", value)
 	}
 	return now.Add(-d).UTC().Format(time.RFC3339), nil
 }

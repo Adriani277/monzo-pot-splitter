@@ -6,78 +6,75 @@ import (
 	"github.com/Adriani277/monzo-pot-splitter/internal/interpreter"
 )
 
-// WhoAmI chains reading and printing the authenticated user.
+// WhoAmI reads and prints the authenticated user.
 type WhoAmI struct {
-	Read  interpreter.ReadWhoAmI
-	Print interpreter.PrintWhoAmI
+	Read  interpreter.Reader
+	Print interpreter.Printer
 }
 
 func (p WhoAmI) Run(ctx context.Context) error {
-	got, err := p.Read.Read(ctx)
+	got, err := p.Read.WhoAmI(ctx)
 	if err != nil {
 		return err
 	}
-	return p.Print.Print(got)
+	return p.Print.WhoAmI(got)
 }
 
-// Accounts chains listing and printing accounts.
+// Accounts lists and prints accounts.
 type Accounts struct {
-	Read  interpreter.ReadAccounts
-	Print interpreter.PrintAccounts
+	Read  interpreter.Reader
+	Print interpreter.Printer
 }
 
 func (p Accounts) Run(ctx context.Context) error {
-	accounts, err := p.Read.Read(ctx)
+	accounts, err := p.Read.Accounts(ctx)
 	if err != nil {
 		return err
 	}
-	return p.Print.Print(accounts)
+	return p.Print.Accounts(accounts)
 }
 
-// Balance chains Main Account selection, balance read and print.
+// Balance picks the Main Account, then reads and prints the balance.
 type Balance struct {
-	Account interpreter.SelectMainAccount
-	Read    interpreter.ReadBalance
-	Print   interpreter.PrintBalance
+	Read  interpreter.Reader
+	Print interpreter.Printer
 }
 
 func (p Balance) Run(ctx context.Context, accountID string) error {
-	account, err := p.Account.Select(ctx, accountID)
+	account, err := p.Read.MainAccount(ctx, accountID)
 	if err != nil {
 		return err
 	}
-	bal, err := p.Read.Read(ctx, account.ID)
+	bal, err := p.Read.Balance(ctx, account.ID)
 	if err != nil {
 		return err
 	}
-	return p.Print.Print(account.ID, bal)
+	return p.Print.Balance(account.ID, bal)
 }
 
-// Pots chains Main Account selection, pot read and print.
+// Pots picks the Main Account, then reads and prints pots.
 type Pots struct {
-	Account interpreter.SelectMainAccount
-	Read    interpreter.ReadPots
-	Print   interpreter.PrintPots
+	Read  interpreter.Reader
+	Print interpreter.Printer
 }
 
 func (p Pots) Run(ctx context.Context, accountID string) error {
-	account, err := p.Account.Select(ctx, accountID)
+	account, err := p.Read.MainAccount(ctx, accountID)
 	if err != nil {
 		return err
 	}
-	pots, err := p.Read.Read(ctx, account.ID)
+	pots, err := p.Read.Pots(ctx, account.ID)
 	if err != nil {
 		return err
 	}
-	return p.Print.Print(pots)
+	return p.Print.Pots(pots)
 }
 
-// Transactions chains since parsing, Main Account selection, listing and print.
+// Transactions parses --since, picks the Main Account, then lists and prints transactions.
 type Transactions struct {
-	Since   interpreter.ParseSince
-	Account interpreter.SelectMainAccount
-	Read    interpreter.ReadTransactions
-	Print   interpreter.PrintTransactions
+	Since interpreter.ParseSince
+	Read  interpreter.Reader
+	Print interpreter.Printer
 }
 
 func (p Transactions) Run(ctx context.Context, accountID, sinceFlag string, limit int) error {
@@ -85,13 +82,13 @@ func (p Transactions) Run(ctx context.Context, accountID, sinceFlag string, limi
 	if err != nil {
 		return err
 	}
-	account, err := p.Account.Select(ctx, accountID)
+	account, err := p.Read.MainAccount(ctx, accountID)
 	if err != nil {
 		return err
 	}
-	txs, err := p.Read.Read(ctx, account.ID, since, limit)
+	txs, err := p.Read.Transactions(ctx, account.ID, since, limit)
 	if err != nil {
 		return err
 	}
-	return p.Print.Print(txs)
+	return p.Print.Transactions(txs)
 }

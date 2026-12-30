@@ -9,34 +9,30 @@ import (
 	"github.com/Adriani277/monzo-pot-splitter/internal/interpreter"
 )
 
-// Login chains the OAuth login interpreters.
+// Login chains the OAuth login steps.
 type Login struct {
 	RedirectURI string
-	NewState    interpreter.NewOAuthState
-	Start       interpreter.StartLogin
-	ShowURL     interpreter.ShowLoginURL
-	Await       interpreter.AwaitLoginCallback
-	Close       interpreter.CloseLogin
+	OAuth       interpreter.NewOAuthState
 	Verify      interpreter.VerifyOAuthState
-	Exchange    interpreter.ExchangeLoginCode
-	Approval    interpreter.WaitForAppApproval
-	Finish      interpreter.FinishLogin
+	Flow        interpreter.Login
+	Print       interpreter.Printer
 }
 
-// Run executes login.
 func (p Login) Run(ctx context.Context) error {
-	state, err := p.NewState.Generate()
+	state, err := p.OAuth.Generate()
 	if err != nil {
 		return err
 	}
-	if err := p.Start.Start(p.RedirectURI); err != nil {
+	if err := p.Flow.Start(p.RedirectURI); err != nil {
 		return err
 	}
-	defer p.Close.Close()
+	defer p.Flow.Close()
 
-	p.ShowURL.Show(state)
+	authURL := p.Flow.AuthURL(state)
+	p.Print.LoginPrompt(authURL)
+	p.Flow.OpenBrowser(authURL)
 
-	cb, err := p.Await.Await(ctx)
+	cb, err := p.Flow.Wait(ctx)
 	if err != nil {
 		return err
 	}
@@ -46,24 +42,30 @@ func (p Login) Run(ctx context.Context) error {
 	if err := p.Verify.Check(state, cb.State); err != nil {
 		return err
 	}
-	if err := p.Exchange.Exchange(ctx, cb.Code); err != nil {
+	if err := p.Flow.Exchange(ctx, cb.Code); err != nil {
 		return err
 	}
-	if err := p.Approval.Wait(ctx); err != nil {
+	p.Print.LoginWaiting()
+	if err := p.Flow.WaitForApproval(ctx); err != nil {
 		return err
 	}
-	p.Finish.Finish()
+	p.Print.LoginDone()
 	return nil
 }
 
 // Logout chains remote logout and local token deletion.
 type Logout struct {
-	Remote interpreter.LogoutSession
-	Local  interpreter.DeleteStoredTokens
+	Flow  interpreter.Logout
+	Print interpreter.Printer
 }
 
-// Run executes logout.
 func (p Logout) Run(ctx context.Context) error {
-	p.Remote.Logout(ctx)
-	return p.Local.Delete()
+	if err := p.Flow.Remote(ctx); err != nil {
+		p.Print.LogoutFailed(err)
+	}
+	if err := p.Flow.Local(); err != nil {
+		return err
+	}
+	p.Print.LogoutDone()
+	return nil
 }
