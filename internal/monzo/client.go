@@ -1,6 +1,7 @@
 // Package monzo is a read-only client for the Monzo developer API.
-// It never calls endpoints that move money or change the account, except
-// POST /oauth2/logout which only invalidates the current access token.
+// It never calls endpoints that move money or change the account. The only
+// non-GET calls are POST /oauth2/token (login and refresh) and
+// POST /oauth2/logout (invalidate the current access token).
 package monzo
 
 import (
@@ -58,9 +59,10 @@ type Client struct {
 	MaxAttempts  int
 	Log          *slog.Logger
 
-	now   func() time.Time
-	sleep func(context.Context, time.Duration) error
-	rand  *rand.Rand
+	now    func() time.Time
+	sleep  func(context.Context, time.Duration) error
+	rand   *rand.Rand
+	randMu sync.Mutex
 
 	refreshMu sync.Mutex
 }
@@ -68,6 +70,7 @@ type Client struct {
 type requestOptions struct {
 	auth     bool
 	retry    bool
+	retry5xx bool
 	form     url.Values
 	query    url.Values
 	rawQuery string
@@ -76,7 +79,7 @@ type requestOptions struct {
 // New returns a client pointed at the live Monzo API.
 func New(httpClient *http.Client, tokens TokenStore, limiter *Limiter) *Client {
 	if httpClient == nil {
-		httpClient = http.DefaultClient
+		httpClient = &http.Client{Timeout: 30 * time.Second}
 	}
 	if limiter == nil {
 		limiter = NewLimiter(1, 5)
@@ -120,13 +123,14 @@ func (c *Client) ExchangeCode(ctx context.Context, code string) (Tokens, error) 
 
 	var resp tokenResponse
 	if err := c.do(ctx, http.MethodPost, "/oauth2/token", requestOptions{
-		retry: true,
-		form:  form,
+		retry:    true,
+		retry5xx: false,
+		form:     form,
 	}, &resp); err != nil {
 		return Tokens{}, err
 	}
 	tokens := resp.tokens(c.now())
-	if err := c.Tokens.SaveTokens(tokens); err != nil {
+	if err := saveTokensRetry(c.Tokens, tokens); err != nil {
 		return Tokens{}, fmt.Errorf("persist tokens: %w", err)
 	}
 	return tokens, nil
@@ -157,8 +161,9 @@ func (c *Client) refreshLocked(ctx context.Context) (Tokens, error) {
 
 	var resp tokenResponse
 	if err := c.do(ctx, http.MethodPost, "/oauth2/token", requestOptions{
-		retry: true,
-		form:  form,
+		retry:    true,
+		retry5xx: false,
+		form:     form,
 	}, &resp); err != nil {
 		return Tokens{}, err
 	}
@@ -172,7 +177,7 @@ func (c *Client) refreshLocked(ctx context.Context) (Tokens, error) {
 	if tokens.ClientID == "" {
 		tokens.ClientID = current.ClientID
 	}
-	if err := c.Tokens.SaveTokens(tokens); err != nil {
+	if err := saveTokensRetry(c.Tokens, tokens); err != nil {
 		return Tokens{}, fmt.Errorf("persist refreshed tokens: %w", err)
 	}
 	return tokens, nil
@@ -190,7 +195,7 @@ func (c *Client) Logout(ctx context.Context) error {
 // WhoAmI calls GET /ping/whoami.
 func (c *Client) WhoAmI(ctx context.Context) (WhoAmI, error) {
 	var out WhoAmI
-	err := c.do(ctx, http.MethodGet, "/ping/whoami", requestOptions{auth: true, retry: true}, &out)
+	err := c.do(ctx, http.MethodGet, "/ping/whoami", requestOptions{auth: true, retry: true, retry5xx: true}, &out)
 	return out, err
 }
 
@@ -203,7 +208,7 @@ func (c *Client) ListAccounts(ctx context.Context, accountType string) ([]Accoun
 	var out struct {
 		Accounts []Account `json:"accounts"`
 	}
-	err := c.do(ctx, http.MethodGet, "/accounts", requestOptions{auth: true, retry: true, query: q}, &out)
+	err := c.do(ctx, http.MethodGet, "/accounts", requestOptions{auth: true, retry: true, retry5xx: true, query: q}, &out)
 	return out.Accounts, err
 }
 
@@ -212,7 +217,7 @@ func (c *Client) ReadBalance(ctx context.Context, accountID string) (Balance, er
 	q := url.Values{}
 	q.Set("account_id", accountID)
 	var out Balance
-	err := c.do(ctx, http.MethodGet, "/balance", requestOptions{auth: true, retry: true, query: q}, &out)
+	err := c.do(ctx, http.MethodGet, "/balance", requestOptions{auth: true, retry: true, retry5xx: true, query: q}, &out)
 	return out, err
 }
 
@@ -223,7 +228,7 @@ func (c *Client) ListPots(ctx context.Context, accountID string) ([]Pot, error) 
 	var out struct {
 		Pots []Pot `json:"pots"`
 	}
-	if err := c.do(ctx, http.MethodGet, "/pots", requestOptions{auth: true, retry: true, query: q}, &out); err != nil {
+	if err := c.do(ctx, http.MethodGet, "/pots", requestOptions{auth: true, retry: true, retry5xx: true, query: q}, &out); err != nil {
 		return nil, err
 	}
 	pots := make([]Pot, 0, len(out.Pots))
@@ -280,6 +285,7 @@ func (c *Client) ListTransactions(ctx context.Context, p ListTransactionsParams)
 		if err := c.do(ctx, http.MethodGet, "/transactions", requestOptions{
 			auth:     true,
 			retry:    true,
+			retry5xx: true,
 			rawQuery: raw,
 		}, &out); err != nil {
 			return nil, err
@@ -316,6 +322,7 @@ func (c *Client) GetTransaction(ctx context.Context, id string, expandMerchant b
 	err := c.do(ctx, http.MethodGet, "/transactions/"+url.PathEscape(id), requestOptions{
 		auth:     true,
 		retry:    true,
+		retry5xx: true,
 		rawQuery: raw,
 	}, &out)
 	return out.Transaction, err
@@ -339,11 +346,11 @@ func (c *Client) WaitForApproval(ctx context.Context, timeout, interval time.Dur
 			if accErr == nil {
 				return nil
 			}
-			if !isForbidden(accErr) {
+			if !isForbidden(accErr) && !isTooManyRequests(accErr) {
 				return accErr
 			}
 			last = accErr
-		} else if !isForbidden(whoErr) && !isUnauthorized(whoErr) {
+		} else if !isForbidden(whoErr) && !isUnauthorized(whoErr) && !isTooManyRequests(whoErr) {
 			return whoErr
 		} else {
 			last = whoErr
@@ -388,7 +395,7 @@ func (c *Client) do(ctx context.Context, method, path string, opt requestOptions
 		status, header, body, err := c.roundTrip(ctx, method, path, opt)
 		if err != nil {
 			lastErr = err
-			if !opt.retry || attempt == attempts {
+			if !opt.retry || !opt.retry5xx || attempt == attempts {
 				return err
 			}
 			wait := c.backoff(attempt, "")
@@ -419,7 +426,7 @@ func (c *Client) do(ctx context.Context, method, path string, opt requestOptions
 			continue
 		}
 
-		retryable := status == http.StatusTooManyRequests || status == http.StatusInternalServerError || status == http.StatusGatewayTimeout || status >= 500
+		retryable := status == http.StatusTooManyRequests || (opt.retry5xx && status >= 500)
 		if !opt.retry || !retryable || attempt == attempts {
 			return apiErr
 		}
@@ -441,7 +448,7 @@ func (c *Client) ensureFreshToken(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if tokens.Expiry.IsZero() || c.now().Add(refreshSkew).Before(tokens.Expiry) {
+	if !tokens.Expiry.IsZero() && c.now().Add(refreshSkew).Before(tokens.Expiry) {
 		return nil
 	}
 	_, err = c.Refresh(ctx)
@@ -482,7 +489,7 @@ func (c *Client) roundTrip(ctx context.Context, method, path string, opt request
 
 	httpClient := c.HTTP
 	if httpClient == nil {
-		httpClient = http.DefaultClient
+		httpClient = &http.Client{Timeout: 30 * time.Second}
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
@@ -506,7 +513,9 @@ func (c *Client) backoff(attempt int, retryAfter string) time.Duration {
 	}
 	jitter := time.Duration(0)
 	if c.rand != nil {
+		c.randMu.Lock()
 		jitter = time.Duration(c.rand.Int63n(int64(base)/2 + 1))
+		c.randMu.Unlock()
 	}
 	return base + jitter
 }
@@ -574,6 +583,22 @@ func isForbidden(err error) bool {
 func isUnauthorized(err error) bool {
 	var apiErr *APIError
 	return errors.As(err, &apiErr) && apiErr.Status == http.StatusUnauthorized
+}
+
+func isTooManyRequests(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.Status == http.StatusTooManyRequests
+}
+
+func saveTokensRetry(store TokenStore, tokens Tokens) error {
+	var err error
+	for i := 0; i < 3; i++ {
+		err = store.SaveTokens(tokens)
+		if err == nil {
+			return nil
+		}
+	}
+	return err
 }
 
 type tokenResponse struct {

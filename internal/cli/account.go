@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"crypto/subtle"
 	"fmt"
 	"strings"
 	"time"
@@ -78,7 +79,7 @@ func VerifyState(want, got string) error {
 	if got == "" {
 		return fmt.Errorf("missing state on callback")
 	}
-	if got != want {
+	if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
 		return fmt.Errorf("state mismatch: possible CSRF, aborting login")
 	}
 	return nil

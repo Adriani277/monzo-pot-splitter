@@ -53,7 +53,7 @@ func Run(args []string, stdout, stderr io.Writer) error {
 	}
 	defer st.Close()
 
-	client := monzo.New(http.DefaultClient, tokenAdapter{st}, monzo.NewLimiter(cfg.RatePerSecond, cfg.RateBurst))
+	client := monzo.New(&http.Client{Timeout: 30 * time.Second}, tokenAdapter{st}, monzo.NewLimiter(cfg.RatePerSecond, cfg.RateBurst))
 	client.ClientID = cfg.ClientID
 	client.ClientSecret = cfg.ClientSecret
 	client.RedirectURI = cfg.RedirectURI
@@ -126,22 +126,40 @@ func runLogin(ctx context.Context, client *monzo.Client, stdout io.Writer) error
 	errCh := make(chan error, 1)
 	mux := http.NewServeMux()
 	mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+		if errParam := r.URL.Query().Get("error"); errParam != "" {
+			err := fmt.Errorf("monzo login error: %s", errParam)
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			select {
+			case errCh <- err:
+			default:
+			}
+			return
+		}
 		if err := VerifyState(state, r.URL.Query().Get("state")); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
-			errCh <- err
+			select {
+			case errCh <- err:
+			default:
+			}
 			return
 		}
 		code := r.URL.Query().Get("code")
 		if code == "" {
 			err := fmt.Errorf("missing authorization code")
 			http.Error(w, err.Error(), http.StatusBadRequest)
-			errCh <- err
+			select {
+			case errCh <- err:
+			default:
+			}
 			return
 		}
 		fmt.Fprint(w, "Login received. You can close this tab and return to the terminal.")
-		codeCh <- code
+		select {
+		case codeCh <- code:
+		default:
+		}
 	})
-	srv := &http.Server{Handler: mux}
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = srv.Serve(ln) }()
 	defer srv.Close()
 

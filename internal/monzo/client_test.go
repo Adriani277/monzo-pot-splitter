@@ -237,6 +237,54 @@ func TestRetry429HonoursRetryAfter(t *testing.T) {
 	}
 }
 
+func TestRetries5xxThenStopsAtMaxAttempts(t *testing.T) {
+	t.Parallel()
+
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"message":"whoopsie"}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	client := testClient(t, srv, Tokens{
+		AccessToken:  "access",
+		RefreshToken: "refresh",
+		Expiry:       time.Now().Add(time.Hour),
+		UserID:       "user",
+		ClientID:     "client",
+	})
+	client.MaxAttempts = 5
+
+	if _, err := client.WhoAmI(context.Background()); err == nil {
+		t.Fatal("expected error after max attempts")
+	}
+	if calls.Load() != 5 {
+		t.Fatalf("calls = %d, want 5", calls.Load())
+	}
+}
+
+func TestTokenGrantDoesNotRetry5xx(t *testing.T) {
+	t.Parallel()
+
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"message":"whoopsie"}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	client := testClientWithStore(t, srv, newMemoryTokens(Tokens{}))
+	if _, err := client.ExchangeCode(context.Background(), "code-1"); err == nil {
+		t.Fatal("expected error")
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("calls = %d, want 1 so a single-use code is not reused", calls.Load())
+	}
+}
+
 func TestDoesNotRetryOther4xx(t *testing.T) {
 	t.Parallel()
 

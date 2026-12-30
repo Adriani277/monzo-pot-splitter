@@ -8,7 +8,7 @@ The Monzo developer API is personal-use only, so each user creates their own Mon
 
 ## Getting started (read-only)
 
-This first slice only reads from Monzo. It never deposits or withdraws from a pot, annotates a transaction, creates feed items, or registers webhooks. The only non-GET call is `POST /oauth2/logout`, which invalidates the access token.
+This first slice only reads from Monzo. It never deposits or withdraws from a pot, annotates a transaction, creates feed items, or registers webhooks. The only non-GET calls are `POST /oauth2/token` (login and refresh) and `POST /oauth2/logout`, which invalidates the access token. Token grants retry on `429` only, because authorization codes and refresh tokens are single-use.
 
 ### 1. Create a confidential Monzo client
 
