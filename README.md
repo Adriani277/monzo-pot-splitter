@@ -76,3 +76,9 @@ CGO_ENABLED=0 go build -o monzo-pot-splitter ./cmd/monzo-pot-splitter
 ```
 
 The SQLite driver is pure Go (`modernc.org/sqlite`), so the binary does not need cgo.
+
+Code is split into three layers ([ADR 0007](docs/adr/0007-program-interpreter-service.md)):
+
+- **Service** (`internal/service/...`): IO only, such as Monzo HTTP, SQLite, config, login callback and printing.
+- **Interpreter** (`internal/interpreter`): one business job each, depending only on services.
+- **Program** (`internal/program`): chains interpreters and handles their errors. `main` wires the layers.
